@@ -45,6 +45,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.loki.android.api.Folder
 import dev.loki.android.data.Mapping
+import dev.loki.android.sync.DeletionGuard
 
 private val kinds = linkedMapOf(
     "retroarch-saves" to "RetroArch saves",
@@ -67,6 +69,7 @@ private val kinds = linkedMapOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FoldersScreen(model: AppViewModel, onBrowseFiles: () -> Unit) {
+    val context = LocalContext.current
     var creating by rememberSaveable { mutableStateOf(false) }
     var menu by rememberSaveable { mutableStateOf(false) }
     // The folder whose local directory is being chosen, kept across the picker.
@@ -160,6 +163,11 @@ fun FoldersScreen(model: AppViewModel, onBrowseFiles: () -> Unit) {
                     },
                     onSync = { model.syncNow(folder.id) },
                     onStop = { model.unmap(folder.id) },
+                    onDecide = { model.decide(folder.id, it) },
+                    // Earlier versions, deleted files, rollback, and ZIP downloads live in the dashboard.
+                    onHistory = {
+                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("${model.serverUrl}/sync/${Uri.encode(folder.id)}")))
+                    },
                 )
             }
             // The empty state already offers this button.
@@ -186,7 +194,10 @@ private fun FolderCard(
     onChoose: () -> Unit,
     onSync: () -> Unit,
     onStop: () -> Unit,
+    onDecide: (String) -> Unit,
+    onHistory: () -> Unit,
 ) {
+    var confirmDelete by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -195,6 +206,7 @@ private fun FolderCard(
                     Text(kinds[folder.kind] ?: folder.kind, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                 }
                 if (syncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                TextButton(onClick = onHistory) { Text("History") }
             }
             if (mapping == null) {
                 Text("Not synced on this device yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -208,6 +220,18 @@ private fun FolderCard(
                         color = if (mapping.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (mapping.held > 0) {
+                    Text(
+                        "${mapping.held} synced files are missing from this folder on this device. LOKI has not deleted them anywhere. " +
+                            "If the storage was removed, put it back and sync again. Otherwise choose:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onDecide(DeletionGuard.RESTORE) }, enabled = !syncing) { Text("Bring them back") }
+                        TextButton(onClick = { confirmDelete = true }, enabled = !syncing) { Text("Delete everywhere") }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onSync, enabled = !syncing) { Text("Sync now") }
                     TextButton(onClick = onChoose) { Text("Change") }
@@ -216,6 +240,24 @@ private fun FolderCard(
             }
         }
     }
+    if (confirmDelete && mapping != null) {
+        ConfirmDeleteEverywhere(mapping.held, onDismiss = { confirmDelete = false }) {
+            confirmDelete = false
+            onDecide(DeletionGuard.DELETE)
+        }
+    }
+}
+
+/** Stated twice on purpose: deleting everywhere reaches every device. */
+@Composable
+private fun ConfirmDeleteEverywhere(count: Int, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete $count files everywhere?") },
+        text = { Text("Every device deletes them too. The server keeps them in this folder's history, where you can restore them or roll the folder back from the LOKI dashboard.") },
+        confirmButton = { Button(onClick = onConfirm) { Text("Delete everywhere") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** `primary:RetroArch/saves` reads better as `Internal storage › RetroArch/saves`. */

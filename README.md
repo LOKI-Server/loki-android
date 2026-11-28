@@ -37,7 +37,10 @@ permissions still apply, and Save sync access is not required to browse files.
 
 Tap a share or folder to open it. Use **Up**, **Refresh**, and **Previous / Next**
 to navigate. Tap **Download** on a file and choose where to save it using Android's
-system document picker; no broad storage permission is needed.
+system document picker; no broad storage permission is needed. **Download** on a
+folder asks for a place and creates the folder there, with all its subfolders
+and files. If a folder download fails or is cancelled, the partly downloaded
+folder is removed. Folder downloads need LOKI Server 0.11 or newer.
 
 Files download to app-private cache, are checked against the server's SHA-256,
 then copied to the chosen destination. Cancelling or closing the popup preserves
@@ -62,6 +65,26 @@ The engine (`sync/SyncEngine.kt`) runs in three steps:
     edit wins. The server keeps the other version as a conflict you can restore.
   - A file this device has never synced is *stashed* instead, so a stale
     directory can never replace newer saves.
+
+### When files go missing
+
+A sync never mistakes a missing or unreadable folder for an empty one. If the
+local folder cannot be read (for example, the SD card is out or failed), the
+sync stops before changing anything.
+
+If many synced files disappear at once, the app does not delete them on the
+server or other devices. This applies when every synced file is gone, when more
+than half the folder (at least five files) is gone, or when 50 or more files are
+gone. The folder card shows how many are missing, and a notification says so
+after a background sync. Choose:
+
+- **Bring them back** to download them again.
+- **Delete everywhere** if you removed them on purpose.
+
+Deleted files stay in the server's history either way. **History** on a folder
+card opens it in the LOKI dashboard, where you can restore single files, show
+deleted files, **Roll back** the whole folder to an earlier time, or download
+it as a ZIP.
 
 Local folders are reached through the Storage Access Framework, so no broad
 storage permission is needed. Account details and the per-folder index live in

@@ -14,6 +14,7 @@ import dev.loki.android.api.FileShare
 import dev.loki.android.api.FilesApi
 import dev.loki.android.api.ShareEntry
 import dev.loki.android.api.ShareListing
+import dev.loki.android.data.Downloads
 import dev.loki.android.data.Store
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,7 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private fun api() = store.filesApi()
+    private fun tracker() = Downloads(getApplication(), api())
 
     fun open(suggested: String) {
         visible = true
@@ -69,6 +71,22 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         visible = false
         job?.cancel()
         choosing = null
+    }
+
+    /** Downloads the chosen folder into a new folder inside [tree], picked by the person. */
+    fun saveFolderTo(tree: Uri?) {
+        val entry = choosing
+        choosing = null
+        val target = share
+        if (tree == null || entry == null || target == null) return
+        val remotePath = if (path.isEmpty()) entry.name else "$path/${entry.name}"
+        work {
+            downloading = true
+            val name = runInterruptible(Dispatchers.IO) {
+                tracker().downloadFolder(target, remotePath, tree) { received, total -> viewModelScope.launch { progress = received to total } }
+            }
+            message = "Downloaded $name and verified every file."
+        }
     }
     private fun work(block: suspend () -> Unit) {
         if (busy) return
@@ -149,5 +167,5 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun cancelDownload() { job?.cancel(); message = "Download cancelled. Choose the file again to resume." }
+    fun cancelDownload() { job?.cancel(); message = "Download cancelled. Choose a file again to resume it; a cancelled folder is removed." }
 }

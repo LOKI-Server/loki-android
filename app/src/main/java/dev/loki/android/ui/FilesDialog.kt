@@ -25,6 +25,7 @@ import androidx.compose.ui.window.DialogProperties
 fun FilesDialog(model: FilesViewModel) {
     val context = LocalContext.current
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*"), model::saveTo)
+    val saveFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), model::saveFolderTo)
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     Dialog(
@@ -97,7 +98,8 @@ fun FilesDialog(model: FilesViewModel) {
                                 ListItem(headlineContent = { Text(entry.name) },
                                     supportingContent = { Text(if (entry.directory) "Folder" else Formatter.formatShortFileSize(context, entry.size)) },
                                     trailingContent = {
-                                        if (entry.directory) Text("›") else TextButton(onClick = { open() }, enabled = !model.busy) { Text("Download") }
+                                        if (entry.directory) TextButton(onClick = { model.choose(entry); saveFolder.launch(null) }, enabled = !model.busy) { Text("Download") }
+                                        else TextButton(onClick = { open() }, enabled = !model.busy) { Text("Download") }
                                     }, modifier = Modifier.clickable(enabled = !model.busy) { open() })
                             }
                         }
@@ -128,3 +130,4 @@ fun FilesDialog(model: FilesViewModel) {
         }
     }
 }
+

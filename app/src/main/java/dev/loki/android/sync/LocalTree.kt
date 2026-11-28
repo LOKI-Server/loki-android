@@ -17,25 +17,47 @@ data class LocalFile(val path: String, val uri: Uri, val size: Long, val mtime: 
  * relative to that directory. Queries go straight to the documents provider, which
  * is much faster than DocumentFile for directories full of saves.
  */
-class LocalTree(private val resolver: ContentResolver, private val tree: Uri) {
-    private val rootId = DocumentsContract.getTreeDocumentId(tree)
+class LocalTree(
+    private val resolver: ContentResolver,
+    private val tree: Uri,
+    /** A directory inside the granted tree to treat as the root; the tree's own root by default. */
+    private val rootId: String = DocumentsContract.getTreeDocumentId(tree),
+) {
     private val directories = mutableMapOf("" to rootId)
     private val files = mutableMapOf<String, LocalFile>()
 
-    /** Every regular file under the root, keyed by logical path. */
+    /**
+     * Every regular file under the root, keyed by logical path. Throws
+     * [FolderUnavailableException] when the root or any directory below it cannot
+     * be listed, so storage that went away never reads as an empty folder.
+     */
     fun scan(): Map<String, LocalFile> {
         directories.clear()
         directories[""] = rootId
         files.clear()
+        val root = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+        val type = guarded { resolver.query(root, arrayOf(Document.COLUMN_MIME_TYPE), null, null, null) }
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        if (type != Document.MIME_TYPE_DIR) throw FolderUnavailableException()
         walk("", rootId)
         return files.toMap()
+    }
+
+    /** Runs a provider query, treating every failure except lost permission as unavailable storage. */
+    private fun <T> guarded(query: () -> T): T = try {
+        query()
+    } catch (e: SecurityException) {
+        throw e
+    } catch (e: Exception) {
+        throw FolderUnavailableException(e)
     }
 
     private fun walk(prefix: String, documentId: String) {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId)
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
         val found = mutableListOf<Pair<String, String>>()
-        resolver.query(children, columns, null, null, null)?.use { c ->
+        val cursor = guarded { resolver.query(children, columns, null, null, null) } ?: throw FolderUnavailableException()
+        cursor.use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(0)
                 val name = Normalizer.normalize(c.getString(1) ?: continue, Normalizer.Form.NFC)
@@ -119,6 +141,18 @@ class LocalTree(private val resolver: ContentResolver, private val tree: Uri) {
         val written = stat(path, uri)
         files[path] = written
         return written
+    }
+
+    /** Creates [path] and its parents as directories, if missing. */
+    fun mkdirs(path: String) { directory(path) }
+
+    /** The document id of the root's immediate child called [name], if there is one. */
+    fun child(name: String): String? {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
+        return guarded { resolver.query(children, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME), null, null, null) }?.use { c ->
+            while (c.moveToNext()) if (Normalizer.normalize(c.getString(1) ?: continue, Normalizer.Form.NFC) == name) return c.getString(0)
+            null
+        }
     }
 
     fun delete(path: String) {

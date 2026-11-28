@@ -216,6 +216,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         syncNow(folderId)
     }
 
+    /** Applies the person's choice for files a sync found missing, by syncing now. */
+    fun decide(folderId: String, decision: String) {
+        store.decide(folderId, decision)
+        mappings = store.mappings().associateBy { it.folderId }
+        syncNow(folderId)
+    }
+
     fun unmap(folderId: String) {
         val mapping = store.mapping(folderId) ?: return
         store.removeMapping(folderId)

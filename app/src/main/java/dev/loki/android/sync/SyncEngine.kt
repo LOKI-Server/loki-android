@@ -26,9 +26,12 @@ data class Outcome(
     val removed: Int = 0,
     val conflicts: Int = 0,
     val errors: List<String> = emptyList(),
+    /** Synced files missing here whose deletion waits for the person. */
+    val held: Int = 0,
 ) {
     fun summary(): String {
         val parts = buildList {
+            if (held > 0) add("$held missing here; not deleted anywhere until you choose")
             if (downloaded > 0) add("$downloaded received")
             if (uploaded > 0) add("$uploaded sent")
             if (removed > 0) add("$removed removed")
@@ -79,8 +82,10 @@ class SyncEngine(private val context: Context, private val store: Store) {
                 val index = SyncIndex.load(store.indexFile(mapping.folderId))
                 val local = LocalTree(context.contentResolver, mapping.treeUri).scan()
                 val settled = local.values.filter { now - it.mtime >= SETTLE_MS }
+                // Missing files already waiting for a decision do not count as new changes.
+                val missing = index.entries.count { (path, e) -> e.hash != null && path !in local }
                 settled.any { file -> index.entries[file.path].let { it?.hash == null || it.size != file.size || it.mtime != file.mtime } } ||
-                    index.entries.any { (path, e) -> e.hash != null && path !in local }
+                    (missing > 0 && missing != mapping.held)
             }.getOrDefault(false)
         }
     }
@@ -99,13 +104,18 @@ class SyncEngine(private val context: Context, private val store: Store) {
         } catch (e: Exception) {
             val message = when (e) {
                 is SecurityException -> "Access to the local folder was lost. Choose it again."
+                is FolderUnavailableException -> e.message!!
                 is IOException -> "Could not reach the server: ${e.message}"
                 else -> e.message ?: e.toString()
             }
             store.recordResult(mapping.copy(lastSync = System.currentTimeMillis(), lastResult = message, failed = true))
             return Outcome(errors = listOf(message))
         }
-        store.recordResult(mapping.copy(lastSync = System.currentTimeMillis(), lastResult = outcome.summary(), failed = outcome.errors.isNotEmpty()))
+        if (outcome.held > 0 && mapping.held == 0) Alerts.missingFiles(context, outcome.held)
+        store.recordResult(
+            mapping.copy(lastSync = System.currentTimeMillis(), lastResult = outcome.summary(), failed = outcome.errors.isNotEmpty() || outcome.held > 0, held = outcome.held),
+            applied = mapping.decision,
+        )
         return outcome
     }
 
@@ -141,7 +151,14 @@ class SyncEngine(private val context: Context, private val store: Store) {
                 dirty += path
             }
         }
+        if (mapping.decision == DeletionGuard.RESTORE) {
+            // Forget the missing files so the full feed brings them back here.
+            index.entries.entries.removeAll { (path, e) -> e.hash != null && path !in local }
+            index.cursor = 0
+        }
         val deleted = index.entries.filter { (path, e) -> e.hash != null && path !in local }.keys.toMutableSet()
+        val synced = index.entries.count { it.value.hash != null }
+        val hold = mapping.decision != DeletionGuard.DELETE && DeletionGuard.suspicious(deleted.size, synced)
 
         // 2. Pull.
         var since = index.cursor
@@ -209,7 +226,9 @@ class SyncEngine(private val context: Context, private val store: Store) {
             val change = LocalChange(path, known?.version ?: 0, hash, file.size, file.mtime / 1000)
             if (known?.hash != null) overwrite += change else stash += change
         }
-        for (path in deleted) {
+        // Too many files gone at once: keep them on the server until the person decides.
+        if (hold) run.held = deleted.size
+        else for (path in deleted) {
             deletes += LocalChange(path, index.entries.getValue(path).version, null, 0, now / 1000)
         }
         for ((changes, mode) in listOf(overwrite to "overwrite", stash to "stash", deletes to "reject")) {
@@ -242,7 +261,7 @@ class SyncEngine(private val context: Context, private val store: Store) {
         // Overwrites that displaced a newer server version count as conflicts too.
         run.conflicts += overwrite.count { index.entries[it.path]?.version?.let { v -> v > it.baseVersion + 1 } == true }
         saveIndex()
-        return Outcome(run.downloaded, run.uploaded, run.removed, run.conflicts, run.errors)
+        return Outcome(run.downloaded, run.uploaded, run.removed, run.conflicts, run.errors, run.held)
     }
 
     private class Run(val api: SyncApi, val tree: LocalTree, val index: SyncIndex, val cache: File) {
@@ -252,6 +271,7 @@ class SyncEngine(private val context: Context, private val store: Store) {
         var uploaded = 0
         var removed = 0
         var conflicts = 0
+        var held = 0
         val errors = mutableListOf<String>()
 
         /**

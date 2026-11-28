@@ -8,13 +8,19 @@ import dev.loki.android.api.FilesApi
 import org.json.JSONObject
 import java.io.File
 
-/** Where a server folder lives on this device, and how its last sync went. */
+/**
+ * Where a server folder lives on this device, and how its last sync went.
+ * [held] counts synced files missing here whose deletion waits for the person;
+ * [decision] is what they chose for them, applied by the next sync.
+ */
 data class Mapping(
     val folderId: String,
     val treeUri: Uri,
     val lastSync: Long = 0,
     val lastResult: String = "",
     val failed: Boolean = false,
+    val held: Int = 0,
+    val decision: String = "",
 )
 
 /** The signed-in account and folder mappings. Kept in app-private storage. */
@@ -78,6 +84,8 @@ class Store(context: Context) {
                 m.optLong("last_sync"),
                 m.optString("last_result"),
                 m.optBoolean("failed"),
+                m.optInt("held"),
+                m.optString("decision"),
             )
         }.toList()
     }
@@ -89,7 +97,8 @@ class Store(context: Context) {
         o.put(
             mapping.folderId,
             JSONObject().put("tree", mapping.treeUri.toString()).put("last_sync", mapping.lastSync)
-                .put("last_result", mapping.lastResult).put("failed", mapping.failed),
+                .put("last_result", mapping.lastResult).put("failed", mapping.failed)
+                .put("held", mapping.held).put("decision", mapping.decision),
         )
         prefs.edit().putString("mappings", o.toString()).apply()
     }
@@ -111,7 +120,16 @@ class Store(context: Context) {
      * Records a finished sync, but only if [mapping] is still current, so a sync
      * that ends after Stop or sign-out never brings the folder back.
      */
-    fun recordResult(mapping: Mapping): Boolean = whileCurrent(mapping) { saveMapping(mapping) }
+    fun recordResult(mapping: Mapping, applied: String = ""): Boolean = whileCurrent(mapping) {
+        // A choice made while this sync ran is kept for the next one.
+        val stored = mapping(mapping.folderId)?.decision.orEmpty()
+        saveMapping(mapping.copy(decision = if (stored == applied) "" else stored))
+    }
+
+    /** Records what the person chose for missing files; the caller then syncs. */
+    fun decide(folderId: String, decision: String) = synchronized(lock) {
+        mapping(folderId)?.let { saveMapping(it.copy(decision = decision)) }
+    }
 
     fun removeMapping(folderId: String) = synchronized(lock) {
         val o = JSONObject(prefs.getString("mappings", "{}") ?: "{}")

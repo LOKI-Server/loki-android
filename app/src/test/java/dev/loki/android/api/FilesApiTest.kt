@@ -83,6 +83,15 @@ class FilesApiTest {
             URLDecoder.decode(parts[0], "UTF-8") to URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
         }
         lastPath = query["path"].orEmpty()
+        if (path.endsWith("/manifest")) {
+            val unsafe = mode == "unsafeManifest"
+            send(e, 200, JSONObject().put("directory", true).put("revision", "r1").put("entries", JSONArray()
+                .put(JSONObject().put("path", "saves").put("directory", true).put("size", 0).put("sha256", JSONObject.NULL))
+                .put(JSONObject().put("path", if (unsafe) "../escape.bin" else "saves/one.bin").put("directory", false)
+                    .put("size", bytes.size).put("sha256", hash(bytes)).put("last_modified", date))
+            ).toString())
+            return
+        }
         if (path.endsWith("/entries")) {
             lastPage = query["page"].orEmpty()
             send(e, 200, JSONObject().put("entries", JSONArray().put(JSONObject().put("name", "日本語 + #.bin")
@@ -206,5 +215,24 @@ class FilesApiTest {
         mode = "legacy"
         val error = assertThrows(IOException::class.java) { api().discover() }
         assertTrue(error.message!!.contains("Update LOKI Server"))
+    }
+
+    @Test fun manifests_list_folders_with_checksums_and_reject_unsafe_paths() {
+        val manifest = api().manifest("archive", "Games/Example")
+        assertEquals("Games/Example", lastPath)
+        assertEquals("r1", manifest.revision)
+        assertEquals(listOf("saves", "saves/one.bin"), manifest.entries.map { it.path })
+        assertTrue(manifest.entries[0].directory)
+        assertEquals(hash(bytes), manifest.entries[1].sha256)
+        assertEquals("Games/Example/saves/one.bin", FilesApi.member("Games/Example", manifest.entries[1].path))
+        mode = "unsafeManifest"
+        assertThrows(IllegalArgumentException::class.java) { api().manifest("archive", "Games") }
+        for (bad in listOf("..", "a/../b", "/abs", "a//b", "c:x", "a\b")) assertFalse(bad, FilesApi.validPath(bad))
+        assertTrue(FilesApi.validPath(""))
+    }
+
+    @Test fun download_folder_names_suit_every_documents_provider() {
+        assertEquals("a_b_c", dev.loki.android.data.Downloads.safeName("a/b:c"))
+        assertEquals("Download", dev.loki.android.data.Downloads.safeName(" . "))
     }
 }

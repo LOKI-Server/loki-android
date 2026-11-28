@@ -13,6 +13,11 @@ data class FileShare(val id: String, val name: String)
 data class ShareEntry(val name: String, val directory: Boolean, val size: Long, val modified: Long)
 data class ShareListing(val entries: List<ShareEntry>, val total: Long, val page: Int)
 data class SharedFileMetadata(val size: Long, val sha256: String, val lastModified: String?)
+/** One item of a folder manifest. [path] is relative to the folder. */
+data class ManifestEntry(val path: String, val directory: Boolean, val size: Long, val sha256: String?, val lastModified: String?) {
+    val file get() = SharedFileMetadata(size, sha256 ?: "", lastModified)
+}
+data class Manifest(val directory: Boolean, val revision: String, val entries: List<ManifestEntry>)
 
 /** Read-only file-share requests. Run blocking calls off the main thread. */
 class FilesApi(server: String, private val token: String? = null) {
@@ -42,6 +47,25 @@ class FilesApi(server: String, private val token: String? = null) {
         return (0 until list.length()).map { list.getJSONObject(it).let { s -> FileShare(s.getString("id"), s.getString("name")) } }
     }
 
+    /** Everything inside the folder at [path], with checksums. */
+    fun manifest(share: String, path: String): Manifest {
+        val o = json("GET", route(share, "manifest", path))
+        val list = o.getJSONArray("entries")
+        val entries = (0 until list.length()).map {
+            list.getJSONObject(it).let { e ->
+                val entry = ManifestEntry(
+                    e.getString("path"), e.optBoolean("directory"), e.optLong("size"),
+                    if (e.isNull("sha256")) null else e.optString("sha256").ifEmpty { null },
+                    if (e.isNull("last_modified")) null else e.optString("last_modified").ifEmpty { null },
+                )
+                require(validPath(entry.path)) { "The server listed an unsafe path: ${entry.path}" }
+                require(entry.directory || (entry.size >= 0 && entry.sha256?.matches(HASH) == true)) { "The server returned an invalid manifest." }
+                entry
+            }
+        }
+        return Manifest(o.optBoolean("directory"), o.optString("revision"), entries)
+    }
+
     fun entries(share: String, path: String, page: Int = 0): ShareListing {
         val o = json("GET", route(share, "entries", path) + "&page=$page")
         val list = o.getJSONArray("entries")
@@ -54,16 +78,16 @@ class FilesApi(server: String, private val token: String? = null) {
         val o = json("GET", route(share, "metadata", path) + "&checksum=true")
         val result = SharedFileMetadata(o.getLong("size"), o.getString("sha256"),
             if (o.isNull("last_modified")) null else o.getString("last_modified"))
-        require(result.size >= 0 && result.sha256.matches(Regex("[a-f0-9]{64}"))) { "The server returned invalid file metadata." }
+        require(result.size >= 0 && result.sha256.matches(HASH)) { "The server returned invalid file metadata." }
         return result
     }
 
     /** A partial is tied to the exact content hash. On 200, replace it; on 206,
      * validate the range before appending. Never publish unverified bytes. */
-    fun download(share: String, path: String, cache: File, progress: (Long, Long) -> Unit): File {
+    fun download(share: String, path: String, cache: File, expected: SharedFileMetadata? = null, progress: (Long, Long) -> Unit): File {
         interrupted()
         progress(0, 0)
-        val meta = metadata(share, path)
+        val meta = expected ?: metadata(share, path)
         interrupted()
         check(cache.isDirectory || cache.mkdirs()) { "Cannot create the download cache." }
         val key = digest("$base\u0000$share\u0000$path\u0000${meta.sha256}".toByteArray())
@@ -158,6 +182,20 @@ class FilesApi(server: String, private val token: String? = null) {
     }
 
     companion object {
+        private val HASH = Regex("[a-f0-9]{64}")
+
+        /** A manifest path that stays inside the download: relative, no `.` or `..`, no backslashes or drive letters. */
+        fun validPath(path: String): Boolean = path.isEmpty() || path.split('/').all { part ->
+            part.isNotEmpty() && part != "." && part != ".." && part.none { it == '\\' || it == ':' || it.isISOControl() }
+        }
+
+        /** Joins a share path and a manifest path. */
+        fun member(base: String, relative: String) = when {
+            relative.isEmpty() -> base
+            base.isEmpty() -> relative
+            else -> "$base/$relative"
+        }
+
         private fun enc(text: String) = URLEncoder.encode(text, "UTF-8")
         private fun route(share: String, endpoint: String, path: String) = "/files/v1/shares/${enc(share)}/$endpoint?path=${enc(path)}"
         private fun interrupted() { if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Download cancelled.") }
